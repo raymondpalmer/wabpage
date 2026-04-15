@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>业务节点前端系统</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <!-- 整个应用的根节点，所有页面都会在这个节点中切换 -->
+    <div id="app" class="app-root">
+      <!-- 顶部栏：登录后显示，提供系统名称、用户信息和退出操作 -->
+      <header id="topbar" class="topbar hidden">
+        <div class="brand" data-nav="dashboard" role="button" tabindex="0">业务节点前端系统</div>
+        <div class="topbar-user">
+          <span id="topbar-user-name" class="user-name"></span>
+          <span id="topbar-user-role" class="user-role"></span>
+          <button id="logout-btn" class="btn btn-outline" type="button">退出登录</button>
+        </div>
+      </header>
+
+      <div id="workspace" class="workspace">
+        <!-- 左侧导航：登录后显示，用于切换核心页面 -->
+        <aside id="sidebar" class="sidebar hidden" aria-label="主导航">
+          <button class="nav-btn" data-nav="dashboard" type="button">首页 / 控制台</button>
+          <button class="nav-btn" data-nav="catalog" type="button">数据产品目录</button>
+          <button class="nav-btn" data-nav="applications" type="button">我的申请</button>
+          <button class="nav-btn" data-nav="connectors" type="button">连接器状态（预留）</button>
+          <button class="nav-btn" data-nav="logs" type="button">日志审计（预留）</button>
+        </aside>
+
+        <!-- 主内容区域：不同页面的主体内容渲染在这里 -->
+        <main id="main-content" class="main-content" aria-live="polite">
+          <!-- 兜底内容：当脚本未执行时，至少给用户明确提示，避免纯白屏 -->
+          <section class="page">
+            <header class="page-head">
+              <h1 class="page-title">页面加载中</h1>
+              <p class="page-desc">
+                如果一直停在这里，请使用浏览器打开
+                <a href="http://127.0.0.1:5500/index.html">http://127.0.0.1:5500/index.html</a>
+              </p>
+            </header>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <noscript>
+      <div style="padding: 16px; color: #8a2020;">
+        当前浏览器禁用了 JavaScript，请开启后再访问系统页面。
+      </div>
+    </noscript>
+
+    <!-- 先加载数据，再加载业务脚本。这里加载 legacy 版本，兼容更多浏览器 -->
+    <script src="./data.legacy.js?v=20260415-3"></script>
+    <script src="./app.legacy.js?v=20260415-3"></script>
+  </body>
+</html>
