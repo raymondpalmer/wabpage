@@ -4,6 +4,8 @@
   "description": "这是一个纯前端实现的业务节点系统原型，覆盖以下页面：",
   "main": "app.js",
   "scripts": {
+    "start": "node scripts/serve.cjs",
+    "serve": "node scripts/serve.cjs",
     "build:legacy": "babel data.js --out-file data.legacy.js && babel app.js --out-file app.legacy.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },

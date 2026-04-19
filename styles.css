@@ -139,6 +139,20 @@ a {
   margin-bottom: 16px;
 }
 
+.page-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.page-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .page-title {
   margin: 0 0 6px;
   font-size: 24px;
@@ -278,6 +292,15 @@ a {
   background: #0d655f;
 }
 
+.btn-danger {
+  background: var(--danger);
+  color: #fff;
+}
+
+.btn-danger:hover {
+  background: #9f1a1a;
+}
+
 .btn-outline {
   background: #fff;
   border-color: #9fb0ba;
@@ -328,6 +351,22 @@ a {
 .section-text {
   margin: 0;
   color: var(--text-muted);
+}
+
+.section-subtitle {
+  margin: 16px 0 10px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.hint-box {
+  border: 1px solid #c8d9e1;
+  border-radius: 6px;
+  background: #f6fbff;
+  color: #264052;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 /* 控制台概览卡片 */
@@ -454,6 +493,39 @@ a {
   margin: 0;
 }
 
+/* 审批阶段卡片 */
+.approval-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.approval-stage-card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  padding: 12px;
+}
+
+.approval-stage-card h4 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.approval-stage-row {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.approval-form {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  padding: 12px;
+}
+
 /* 表格样式：用于申请列表、连接器、日志 */
 .data-table-wrap {
   border: 1px solid var(--line);
@@ -544,6 +616,10 @@ a {
   }
 
   .detail-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .approval-stage-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -1,4 +1,4 @@
-// 从全局对象中读取数据。这样就算是直接双击 index.html（file://）也能运行。
+// 从全局对象读取演示数据，保证在非模块模式下也能使用。
 const globalData = window.BIZ_NODE_DATA || {};
 const {
   AUDIT_LOGS = [],
@@ -9,12 +9,18 @@ const {
   USERS = []
 } = globalData;
 
+// 保留一份初始数据快照，后续会结合 localStorage 做可持久化读写。
+const INITIAL_PRODUCTS = PRODUCTS;
+const INITIAL_LOGS = AUDIT_LOGS;
+
 // ==============================
 // 本地存储键名
-// 说明：把会话信息和申请数据保存到浏览器，刷新后仍可保留状态。
+// 说明：把会话、产品、申请和日志都存到浏览器，刷新后不丢。
 // ==============================
 const SESSION_KEY = "biz-node-session";
+const PRODUCTS_KEY = "biz-node-products";
 const APPLICATIONS_KEY = "biz-node-applications";
+const LOGS_KEY = "biz-node-logs";
 
 // 统一缓存常用 DOM 节点，后续直接复用，避免重复查询。
 const dom = {
@@ -30,7 +36,9 @@ const dom = {
 // 全局状态：页面渲染主要依赖这个对象。
 const state = {
   currentUser: null,
+  products: [],
   applications: [],
+  auditLogs: [],
   catalogFilters: {
     keyword: "",
     category: "",
@@ -42,6 +50,7 @@ const state = {
     action: ""
   },
   selectedApplicationId: "",
+  selectedApprovalId: "",
   notice: null
 };
 
@@ -53,22 +62,22 @@ let noticeTimer = null;
 try {
   init();
 } catch (error) {
-  // 启动阶段兜底：任何未预期异常都显示在页面上，避免用户看到白屏。
   renderFatalError(error);
-  // 同时输出到控制台，方便后续继续定位问题。
   // eslint-disable-next-line no-console
   console.error("应用启动失败：", error);
 }
 
 function init() {
-  // 如果数据脚本未正确加载，给出可见错误提示，避免页面白屏。
-  if (!USERS.length || !PRODUCTS.length) {
+  // 数据脚本不存在时，给出明确提示，避免出现白屏。
+  if (!USERS.length || !INITIAL_PRODUCTS.length) {
     renderBootError();
     return;
   }
 
   loadSessionFromStorage();
+  loadProductsFromStorage();
   loadApplicationsFromStorage();
+  loadLogsFromStorage();
   bindEvents();
   ensureInitialRoute();
   renderCurrentRoute();
@@ -80,7 +89,7 @@ function renderBootError() {
       <header class="page-head">
         <h1 class="page-title">页面初始化失败</h1>
         <p class="page-desc">
-          未加载到业务数据，请确认 \`data.js\` 是否和 \`index.html\` 在同一目录，且浏览器未拦截本地脚本。
+          未加载到业务数据，请确认 <code>data.js</code>（或 <code>data.legacy.js</code>）与 <code>index.html</code> 在同一目录。
         </p>
       </header>
     </section>
@@ -88,14 +97,13 @@ function renderBootError() {
 }
 
 function renderFatalError(error) {
-  // 为了安全和可读性，这里只展示错误消息，不直接拼接完整堆栈。
   const message = error && error.message ? error.message : "未知错误";
   dom.main.innerHTML = `
     <section class="page" style="padding-top: 28px;">
       <header class="page-head">
         <h1 class="page-title">页面运行异常</h1>
         <p class="page-desc">
-          系统运行时出现错误：${escapeHtml(message)}。请刷新后重试；如果仍有问题，联系我继续修复。
+          系统运行时出现错误：${escapeHtml(message)}。请刷新后重试；如仍有问题，请继续联系我修复。
         </p>
       </header>
     </section>
@@ -103,10 +111,10 @@ function renderFatalError(error) {
 }
 
 function bindEvents() {
-  // 路由变化时重新渲染对应页面
+  // hash 变化时，根据路由重渲染页面。
   window.addEventListener("hashchange", renderCurrentRoute);
 
-  // 左侧导航点击：根据 data-nav 切换页面
+  // 左侧导航点击：根据 data-nav 切换页面。
   dom.sidebar.addEventListener("click", (event) => {
     const target = event.target.closest("[data-nav]");
     if (!target) {
@@ -115,7 +123,7 @@ function bindEvents() {
     go(target.dataset.nav);
   });
 
-  // 顶部系统名称点击也能回到控制台
+  // 顶部品牌点击回到控制台。
   dom.topbar.addEventListener("click", (event) => {
     const target = event.target.closest("[data-nav]");
     if (target) {
@@ -123,16 +131,17 @@ function bindEvents() {
     }
   });
 
-  // 退出登录
+  // 退出登录。
   dom.logoutBtn.addEventListener("click", () => {
     state.currentUser = null;
     saveSessionToStorage();
     state.selectedApplicationId = "";
+    state.selectedApprovalId = "";
     showNotice("已退出登录。", "success");
     go("login");
   });
 
-  // 主内容区域使用事件委托，统一处理按钮点击
+  // 主区域统一使用事件委托，减少重复绑定。
   dom.main.addEventListener("click", handleMainClick);
   dom.main.addEventListener("submit", handleMainSubmit);
   dom.main.addEventListener("input", handleMainFilterInput);
@@ -140,7 +149,7 @@ function bindEvents() {
 }
 
 function ensureInitialRoute() {
-  // 首次进入且地址栏没有 hash 时，按登录状态跳到默认页面
+  // 首次进入且地址栏没有 hash 时，根据登录态给默认路由。
   if (!window.location.hash) {
     if (state.currentUser) {
       go("dashboard");
@@ -171,6 +180,14 @@ function handleMainClick(event) {
     go("applications");
     return;
   }
+  if (action === "open-product-create") {
+    go("product-create");
+    return;
+  }
+  if (action === "open-approvals") {
+    go("approvals");
+    return;
+  }
   if (action === "open-connectors") {
     go("connectors");
     return;
@@ -196,6 +213,10 @@ function handleMainClick(event) {
     renderCurrentRoute();
     return;
   }
+  if (action === "view-approval") {
+    state.selectedApprovalId = id;
+    renderCurrentRoute();
+  }
 }
 
 function handleMainSubmit(event) {
@@ -214,6 +235,28 @@ function handleMainSubmit(event) {
     handleCreateApplication(event.target);
     return;
   }
+
+  if (event.target.id === "product-create-form") {
+    event.preventDefault();
+    handleCreateProduct(event.target);
+    return;
+  }
+
+  if (event.target.id === "approval-form") {
+    event.preventDefault();
+
+    // submitter 是本次点击的提交按钮（通过/驳回），用于区分审批动作。
+    let decision = "";
+    if (event.submitter && event.submitter.value) {
+      decision = String(event.submitter.value);
+    }
+    if (!decision) {
+      const formData = new FormData(event.target);
+      decision = String(formData.get("decision") || "");
+    }
+
+    handleApproval(event.target, decision);
+  }
 }
 
 function handleMainFilterInput(event) {
@@ -222,14 +265,14 @@ function handleMainFilterInput(event) {
     return;
   }
 
-  // 目录筛选：输入变化后实时刷新列表
+  // 目录筛选：输入变化后实时刷新。
   if (target.dataset.filterGroup === "catalog") {
     state.catalogFilters[target.name] = target.value.trim();
     renderCurrentRoute();
     return;
   }
 
-  // 日志筛选：输入变化后实时刷新日志表格
+  // 日志筛选：输入变化后实时刷新。
   if (target.dataset.filterGroup === "logs") {
     state.logFilters[target.name] = target.value.trim();
     renderCurrentRoute();
@@ -247,7 +290,7 @@ function handleLogin(form) {
     return;
   }
 
-  // 为了兼容更多浏览器，这里不用 Array.find，改用普通 for 循环。
+  // 为兼容更广泛浏览器场景，这里用 for 循环而非 Array.find。
   let matchedUser = null;
   for (let i = 0; i < USERS.length; i += 1) {
     const user = USERS[i];
@@ -256,13 +299,14 @@ function handleLogin(form) {
       break;
     }
   }
+
   if (!matchedUser) {
     showNotice("账号或密码错误，请重试。", "error");
     renderCurrentRoute();
     return;
   }
 
-  // 登录后只保存前端需要的用户信息，不保存密码
+  // 登录态只保留必要字段，不保存密码。
   state.currentUser = {
     username: matchedUser.username,
     displayName: matchedUser.displayName,
@@ -271,6 +315,7 @@ function handleLogin(form) {
   };
   saveSessionToStorage();
 
+  addAuditLog("登录系统", "业务节点前端");
   showNotice(`欢迎回来，${matchedUser.displayName}。`, "success");
   go("dashboard");
 }
@@ -282,11 +327,24 @@ function handleCreateApplication(form) {
     return;
   }
 
+  // 业务约束：仅数据使用方可以发起申请。
+  if (!isDataUser()) {
+    showNotice("当前角色仅可查看，不可发起使用申请。", "error");
+    go("catalog");
+    return;
+  }
+
   const productId = form.dataset.productId || "";
   const product = getProductById(productId);
   if (!product) {
     showNotice("未找到对应数据产品，请返回目录重试。", "error");
     go("catalog");
+    return;
+  }
+
+  if (product.status !== "上线") {
+    showNotice("当前产品不在“上线”状态，暂不可申请。", "error");
+    go(`product/${product.id}`);
     return;
   }
 
@@ -309,19 +367,186 @@ function handleCreateApplication(form) {
     duration,
     scope,
     note,
-    status: "待审核",
     submittedBy: state.currentUser.username,
     submittedAt: formatDateTime(new Date()),
-    reviewComment: "审批中"
+
+    // 双阶段审批字段：第一阶段卖方，第二阶段管理员。
+    providerStatus: "待审批",
+    providerComment: "",
+    providerReviewer: "",
+    providerReviewedAt: "",
+
+    adminStatus: "未到此环节",
+    adminComment: "",
+    adminReviewer: "",
+    adminReviewedAt: "",
+
+    status: "待卖方审批",
+    reviewComment: "申请已提交，待卖方审批。"
   };
 
-  // 新申请放在数组开头，方便用户第一时间看到刚提交的数据
   state.applications.unshift(application);
   state.selectedApplicationId = application.id;
   saveApplicationsToStorage();
 
-  showNotice("申请已提交，已跳转到“我的申请”。", "success");
+  addAuditLog("提交申请", `${application.id} ${product.name}`);
+  showNotice("申请已提交，已进入卖方审批环节。", "success");
   go("applications");
+}
+
+function handleCreateProduct(form) {
+  if (!state.currentUser) {
+    showNotice("请先登录后再新增产品。", "error");
+    go("login");
+    return;
+  }
+
+  if (!canCreateProducts()) {
+    showNotice("当前角色无权限新增数据产品。", "error");
+    go("dashboard");
+    return;
+  }
+
+  const formData = new FormData(form);
+  const name = String(formData.get("name") || "").trim();
+  const category = String(formData.get("category") || "").trim();
+  const providerInput = String(formData.get("provider") || "").trim();
+  const deliveryMethod = String(formData.get("deliveryMethod") || "").trim();
+  const price = String(formData.get("price") || "").trim();
+  const status = String(formData.get("status") || "上线").trim();
+  const description = String(formData.get("description") || "").trim();
+  const usageLimit = String(formData.get("usageLimit") || "").trim();
+  const imageUrl = String(formData.get("imageUrl") || "").trim();
+
+  // 数据提供方只能创建自己机构的产品，管理员可自定义提供方。
+  const provider = isDataProvider() ? state.currentUser.org : providerInput;
+
+  if (!name || !category || !provider || !deliveryMethod || !price || !description || !usageLimit) {
+    showNotice("请完整填写产品信息（除封面图外均为必填）。", "error");
+    renderCurrentRoute();
+    return;
+  }
+
+  const product = {
+    id: buildProductId(),
+    name,
+    provider,
+    category,
+    deliveryMethod,
+    price,
+    status: status || "上线",
+    description,
+    usageLimit,
+    imageUrl:
+      imageUrl ||
+      "https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?auto=format&fit=crop&w=1200&q=80"
+  };
+
+  state.products.unshift(product);
+  saveProductsToStorage();
+
+  addAuditLog("新增数据产品", `${product.id} ${product.name}`);
+  showNotice(`数据产品已创建：${product.name}`, "success");
+  go(`product/${product.id}`);
+}
+
+function handleApproval(form, decision) {
+  if (!state.currentUser) {
+    showNotice("请先登录后再进行审批。", "error");
+    go("login");
+    return;
+  }
+
+  if (!canAccessApprovals()) {
+    showNotice("当前角色无审批权限。", "error");
+    go("dashboard");
+    return;
+  }
+
+  const applicationId = form.dataset.applicationId || "";
+  const application = getApplicationById(applicationId);
+  if (!application) {
+    showNotice("未找到该申请，可能已被删除或不存在。", "error");
+    renderCurrentRoute();
+    return;
+  }
+
+  if (decision !== "approve" && decision !== "reject") {
+    showNotice("审批动作无效，请点击“通过”或“驳回”。", "error");
+    renderCurrentRoute();
+    return;
+  }
+
+  const formData = new FormData(form);
+  const comment = String(formData.get("comment") || "").trim();
+
+  // 业务约束：驳回必须写意见，避免申请方看不到原因。
+  if (decision === "reject" && !comment) {
+    showNotice("驳回时必须填写审批意见。", "error");
+    renderCurrentRoute();
+    return;
+  }
+
+  const nowText = formatDateTime(new Date());
+  const reviewerName = state.currentUser.displayName;
+  const safeComment = comment || "同意。";
+
+  if (isDataProvider()) {
+    if (!canReviewAsProvider(application)) {
+      showNotice("该申请当前不在你的卖方审批范围内。", "error");
+      renderCurrentRoute();
+      return;
+    }
+
+    application.providerReviewer = reviewerName;
+    application.providerReviewedAt = nowText;
+    application.providerComment = safeComment;
+
+    if (decision === "approve") {
+      application.providerStatus = "已通过";
+      application.adminStatus = "待审批";
+      application.status = "待管理员审批";
+      application.reviewComment = `卖方已通过，待管理员审批。卖方意见：${safeComment}`;
+      addAuditLog("卖方审批通过", application.id);
+      showNotice("卖方审批已通过，已流转到管理员审批。", "success");
+    } else {
+      application.providerStatus = "已驳回";
+      application.adminStatus = "未到此环节";
+      application.status = "卖方驳回";
+      application.reviewComment = `卖方驳回：${safeComment}`;
+      addAuditLog("卖方审批驳回", application.id);
+      showNotice("已完成驳回，申请流程结束。", "success");
+    }
+  } else if (isPlatformOperator()) {
+    if (!canReviewAsAdmin(application)) {
+      showNotice("该申请当前不在管理员审批阶段。", "error");
+      renderCurrentRoute();
+      return;
+    }
+
+    application.adminReviewer = reviewerName;
+    application.adminReviewedAt = nowText;
+    application.adminComment = safeComment;
+
+    if (decision === "approve") {
+      application.adminStatus = "已通过";
+      application.status = "审核通过";
+      application.reviewComment = `管理员审批通过。管理员意见：${safeComment}`;
+      addAuditLog("管理员审批通过", application.id);
+      showNotice("管理员审批通过，申请已生效。", "success");
+    } else {
+      application.adminStatus = "已驳回";
+      application.status = "管理员驳回";
+      application.reviewComment = `管理员驳回：${safeComment}`;
+      addAuditLog("管理员审批驳回", application.id);
+      showNotice("管理员已驳回该申请。", "success");
+    }
+  }
+
+  saveApplicationsToStorage();
+  state.selectedApprovalId = application.id;
+  state.selectedApplicationId = application.id;
+  renderCurrentRoute();
 }
 
 function parseRoute() {
@@ -347,7 +572,7 @@ function go(path) {
 function renderCurrentRoute() {
   const route = parseRoute();
 
-  // 登录态保护：未登录只能访问 login，已登录访问 login 会跳回 dashboard
+  // 登录态保护：未登录只能访问 login，已登录访问 login 会自动跳回 dashboard。
   if (!state.currentUser && route.view !== "login") {
     go("login");
     return;
@@ -363,6 +588,7 @@ function renderCurrentRoute() {
   if (!isLoginPage && state.currentUser) {
     dom.userName.textContent = state.currentUser.displayName;
     dom.userRole.textContent = `${ROLE_LABELS[state.currentUser.role] || "未知角色"} · ${state.currentUser.org}`;
+    updateNavVisibility();
     updateActiveNav(route.view);
   }
 
@@ -390,6 +616,24 @@ function renderCurrentRoute() {
     renderApplicationsPage();
     return;
   }
+  if (route.view === "product-create") {
+    if (!canCreateProducts()) {
+      showNotice("当前角色无权限新增数据产品。", "error");
+      go("dashboard");
+      return;
+    }
+    renderProductCreatePage();
+    return;
+  }
+  if (route.view === "approvals") {
+    if (!canAccessApprovals()) {
+      showNotice("当前角色无审批权限。", "error");
+      go("dashboard");
+      return;
+    }
+    renderApprovalsPage();
+    return;
+  }
   if (route.view === "connectors") {
     renderConnectorsPage();
     return;
@@ -408,6 +652,26 @@ function toggleShellByRoute(isLoginPage) {
   dom.workspace.classList.toggle("login-mode", isLoginPage);
 }
 
+function updateNavVisibility() {
+  const buttons = dom.sidebar.querySelectorAll(".nav-btn");
+  const currentRole = state.currentUser ? state.currentUser.role : "";
+
+  buttons.forEach((button) => {
+    const visibleRoles = String(button.dataset.visibleRoles || "").trim();
+    if (!visibleRoles) {
+      button.classList.remove("hidden");
+      return;
+    }
+
+    const roleList = visibleRoles
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const canShow = roleList.indexOf(currentRole) !== -1;
+    button.classList.toggle("hidden", !canShow);
+  });
+}
+
 function updateActiveNav(viewName) {
   const buttons = dom.sidebar.querySelectorAll(".nav-btn");
   buttons.forEach((button) => {
@@ -415,6 +679,9 @@ function updateActiveNav(viewName) {
   });
 }
 
+// ==============================
+// 页面渲染函数
+// ==============================
 function renderLoginPage() {
   dom.main.innerHTML = `
     <section class="login-page">
@@ -427,7 +694,7 @@ function renderLoginPage() {
       <div class="login-panel">
         <h1 class="login-title">业务节点前端系统</h1>
         <p class="login-subtitle">
-          统一承载数据产品浏览、申请流程、状态追踪和运营管理。请使用账号密码登录系统。
+          统一承载数据产品浏览、申请流程、双阶段审批和运营管理。请使用账号密码登录系统。
         </p>
         ${renderNotice()}
         <form id="login-form" class="form-grid">
@@ -471,16 +738,24 @@ function renderLoginPage() {
 }
 
 function renderDashboardPage() {
-  const onlineCount = PRODUCTS.filter((product) => product.status === "上线").length;
+  const onlineCount = state.products.filter((product) => product.status === "上线").length;
   const visibleApplications = getVisibleApplications();
-  const pendingCount = visibleApplications.filter((item) => item.status === "待审核").length;
+  const pendingCount = getPendingCountForCurrentUser();
+
+  let roleHint = "你可以在目录中浏览产品并追踪申请状态。";
+  if (isDataProvider()) {
+    roleHint = "你可以新增数据产品，并在审批中心处理卖方审批任务。";
+  }
+  if (isPlatformOperator()) {
+    roleHint = "你可以查看全量申请，并在审批中心完成最终管理员审批。";
+  }
 
   dom.main.innerHTML = `
     <section class="page">
       <header class="page-head">
         <h1 class="page-title">首页 / 控制台</h1>
         <p class="page-desc">
-          欢迎你，${escapeHtml(state.currentUser.displayName)}。这里可以快速查看业务节点核心运行概况。
+          欢迎你，${escapeHtml(state.currentUser.displayName)}。${escapeHtml(roleHint)}
         </p>
       </header>
       ${renderNotice()}
@@ -494,7 +769,7 @@ function renderDashboardPage() {
       <section class="stats">
         <article class="stat-item">
           <p class="stat-label">数据产品总数</p>
-          <p class="stat-value">${PRODUCTS.length}</p>
+          <p class="stat-value">${state.products.length}</p>
         </article>
         <article class="stat-item">
           <p class="stat-label">上线产品数</p>
@@ -505,7 +780,7 @@ function renderDashboardPage() {
           <p class="stat-value">${visibleApplications.length}</p>
         </article>
         <article class="stat-item">
-          <p class="stat-label">待审核申请</p>
+          <p class="stat-label">待我处理</p>
           <p class="stat-value">${pendingCount}</p>
         </article>
       </section>
@@ -514,9 +789,19 @@ function renderDashboardPage() {
         <h2 class="section-title">快捷入口</h2>
         <div class="quick-actions">
           <button class="btn btn-primary" data-action="open-catalog" type="button">去数据产品目录</button>
-          <button class="btn btn-secondary" data-action="open-applications" type="button">去我的申请</button>
+          <button class="btn btn-secondary" data-action="open-applications" type="button">去申请列表</button>
+          ${
+            canCreateProducts()
+              ? '<button class="btn btn-outline" data-action="open-product-create" type="button">去新增数据产品</button>'
+              : ""
+          }
+          ${
+            canAccessApprovals()
+              ? '<button class="btn btn-outline" data-action="open-approvals" type="button">去审批中心</button>'
+              : ""
+          }
           <button class="btn btn-outline" data-action="open-connectors" type="button">去连接器状态（预留）</button>
-          <button class="btn btn-outline" data-action="open-logs" type="button">去日志审计（预留）</button>
+          <button class="btn btn-outline" data-action="open-logs" type="button">去日志审计</button>
         </div>
       </section>
     </section>
@@ -524,16 +809,25 @@ function renderDashboardPage() {
 }
 
 function renderCatalogPage() {
-  const categories = uniqueValues(PRODUCTS.map((product) => product.category));
-  const providers = uniqueValues(PRODUCTS.map((product) => product.provider));
-  const statuses = uniqueValues(PRODUCTS.map((product) => product.status));
+  const categories = uniqueValues(state.products.map((product) => product.category));
+  const providers = uniqueValues(state.products.map((product) => product.provider));
+  const statuses = uniqueValues(state.products.map((product) => product.status));
   const filteredProducts = getFilteredProducts();
 
   dom.main.innerHTML = `
     <section class="page">
-      <header class="page-head">
-        <h1 class="page-title">数据产品目录</h1>
-        <p class="page-desc">浏览、检索并按分类/提供方/状态筛选数据产品。</p>
+      <header class="page-head page-head-row">
+        <div>
+          <h1 class="page-title">数据产品目录</h1>
+          <p class="page-desc">浏览、检索并按分类/提供方/状态筛选数据产品。</p>
+        </div>
+        <div class="page-head-actions">
+          ${
+            canCreateProducts()
+              ? '<button class="btn btn-primary" data-action="open-product-create" type="button">新增数据产品</button>'
+              : ""
+          }
+        </div>
       </header>
       ${renderNotice()}
 
@@ -561,9 +855,7 @@ function renderCatalogPage() {
         ${
           filteredProducts.length === 0
             ? '<p class="empty">没有匹配的数据产品，请调整筛选条件后重试。</p>'
-            : `<div class="product-list">
-                ${filteredProducts.map((product) => renderProductItem(product)).join("")}
-              </div>`
+            : `<div class="product-list">${filteredProducts.map((product) => renderProductItem(product)).join("")}</div>`
         }
       </section>
     </section>
@@ -571,6 +863,9 @@ function renderCatalogPage() {
 }
 
 function renderProductItem(product) {
+  const canApply = isDataUser() && product.status === "上线";
+  const applyLabel = isDataUser() ? "发起申请" : "仅数据使用方可申请";
+
   return `
     <article class="product-item">
       <img src="${escapeHtml(product.imageUrl)}" alt="${escapeHtml(product.name)}" />
@@ -594,9 +889,9 @@ function renderProductItem(product) {
             data-action="apply-product"
             data-id="${escapeHtml(product.id)}"
             type="button"
-            ${product.status === "上线" ? "" : "disabled"}
+            ${canApply ? "" : "disabled"}
           >
-            发起申请
+            ${applyLabel}
           </button>
         </div>
       </div>
@@ -621,6 +916,8 @@ function renderProductDetailPage(productId) {
     `;
     return;
   }
+
+  const canApply = isDataUser() && product.status === "上线";
 
   dom.main.innerHTML = `
     <section class="page">
@@ -654,9 +951,9 @@ function renderProductDetailPage(productId) {
                 data-action="apply-product"
                 data-id="${escapeHtml(product.id)}"
                 type="button"
-                ${product.status === "上线" ? "" : "disabled"}
+                ${canApply ? "" : "disabled"}
               >
-                发起申请
+                ${isDataUser() ? "发起申请" : "仅数据使用方可申请"}
               </button>
             </div>
           </div>
@@ -684,11 +981,27 @@ function renderApplyPage(productId) {
     return;
   }
 
+  if (!isDataUser()) {
+    dom.main.innerHTML = `
+      <section class="page">
+        <header class="page-head">
+          <h1 class="page-title">使用申请</h1>
+        </header>
+        ${renderNotice()}
+        <p class="empty">当前角色无申请权限。请使用“数据使用方”账号提交申请。</p>
+        <div class="actions">
+          <button class="btn btn-outline" data-action="back-catalog" type="button">返回目录</button>
+        </div>
+      </section>
+    `;
+    return;
+  }
+
   dom.main.innerHTML = `
     <section class="page">
       <header class="page-head">
         <h1 class="page-title">使用申请</h1>
-        <p class="page-desc">请填写使用目的、期限与范围，提交后可在“我的申请”中追踪状态。</p>
+        <p class="page-desc">请填写使用目的、期限与范围，提交后将依次进入卖方审批和管理员审批。</p>
       </header>
       ${renderNotice()}
 
@@ -716,7 +1029,7 @@ function renderApplyPage(productId) {
           </label>
           <div class="actions">
             <button class="btn btn-outline" data-action="back-catalog" type="button">返回目录</button>
-            <button class="btn btn-primary" type="submit">提交申请</button>
+            <button class="btn btn-primary" type="submit" ${product.status === "上线" ? "" : "disabled"}>提交申请</button>
           </div>
         </form>
       </section>
@@ -728,7 +1041,6 @@ function renderApplicationsPage() {
   const visibleApplications = getVisibleApplications();
 
   // 如果当前选中的申请不在可见列表中，自动切换到第一条。
-  // 兼容写法：避免使用 Array.some。
   let selectedExists = false;
   for (let i = 0; i < visibleApplications.length; i += 1) {
     if (visibleApplications[i].id === state.selectedApplicationId) {
@@ -741,7 +1053,6 @@ function renderApplicationsPage() {
     state.selectedApplicationId = visibleApplications[0] ? visibleApplications[0].id : "";
   }
 
-  // 兼容写法：避免使用 Array.find。
   let selectedApplication = null;
   for (let i = 0; i < visibleApplications.length; i += 1) {
     if (visibleApplications[i].id === state.selectedApplicationId) {
@@ -750,11 +1061,25 @@ function renderApplicationsPage() {
     }
   }
 
+  const title = isDataUser() ? "我的申请" : "申请列表";
+  const description = isDataUser()
+    ? "查看申请提交情况和双阶段审批结果。"
+    : "查看你可见范围内的申请，并查看审批进度详情。";
+
   dom.main.innerHTML = `
     <section class="page">
-      <header class="page-head">
-        <h1 class="page-title">我的申请</h1>
-        <p class="page-desc">查看申请编号、提交时间、当前状态，并可查看每条申请详情。</p>
+      <header class="page-head page-head-row">
+        <div>
+          <h1 class="page-title">${title}</h1>
+          <p class="page-desc">${description}</p>
+        </div>
+        <div class="page-head-actions">
+          ${
+            canAccessApprovals()
+              ? '<button class="btn btn-primary" data-action="open-approvals" type="button">进入审批中心</button>'
+              : ""
+          }
+        </div>
       </header>
       ${renderNotice()}
 
@@ -769,7 +1094,9 @@ function renderApplicationsPage() {
                     <tr>
                       <th>申请编号</th>
                       <th>产品名称</th>
-                      <th>提交时间</th>
+                      <th>申请方</th>
+                      <th>卖方审批</th>
+                      <th>管理员审批</th>
                       <th>当前状态</th>
                       <th>操作</th>
                     </tr>
@@ -778,11 +1105,14 @@ function renderApplicationsPage() {
                     ${visibleApplications
                       .map((application) => {
                         const product = getProductById(application.productId);
+                        const applicant = getUserDisplayName(application.submittedBy);
                         return `
                           <tr>
                             <td>${escapeHtml(application.id)}</td>
                             <td>${escapeHtml(product ? product.name : application.productId)}</td>
-                            <td>${escapeHtml(application.submittedAt)}</td>
+                            <td>${escapeHtml(applicant)}</td>
+                            <td>${renderStatusBadge(application.providerStatus)}</td>
+                            <td>${renderStatusBadge(application.adminStatus)}</td>
                             <td>${renderStatusBadge(application.status)}</td>
                             <td>
                               <button
@@ -815,6 +1145,7 @@ function renderApplicationsPage() {
 
 function renderApplicationDetail(application) {
   const product = getProductById(application.productId);
+  const applicantName = getUserDisplayName(application.submittedBy);
 
   return `
     <section class="section">
@@ -822,14 +1153,271 @@ function renderApplicationDetail(application) {
       <dl class="detail-grid">
         <dt>申请编号</dt><dd>${escapeHtml(application.id)}</dd>
         <dt>产品信息</dt><dd>${escapeHtml(product ? product.name : application.productId)}</dd>
+        <dt>申请方</dt><dd>${escapeHtml(applicantName)}</dd>
         <dt>申请用途</dt><dd>${escapeHtml(application.purpose)}</dd>
         <dt>使用期限</dt><dd>${escapeHtml(application.duration)}</dd>
         <dt>使用范围</dt><dd>${escapeHtml(application.scope)}</dd>
         <dt>补充说明</dt><dd>${escapeHtml(application.note || "无")}</dd>
         <dt>提交时间</dt><dd>${escapeHtml(application.submittedAt)}</dd>
-        <dt>状态信息</dt><dd>${renderStatusBadge(application.status)}</dd>
-        <dt>审批意见</dt><dd>${escapeHtml(application.reviewComment || "暂无")}</dd>
+        <dt>当前状态</dt><dd>${renderStatusBadge(application.status)}</dd>
+        <dt>汇总意见</dt><dd>${escapeHtml(application.reviewComment || "暂无")}</dd>
       </dl>
+
+      <h3 class="section-subtitle">审批进度</h3>
+      ${renderApprovalFlow(application)}
+    </section>
+  `;
+}
+
+function renderApprovalFlow(application) {
+  return `
+    <div class="approval-stage-grid">
+      ${renderApprovalStageCard(
+        "卖方审批",
+        application.providerStatus,
+        application.providerReviewer,
+        application.providerReviewedAt,
+        application.providerComment
+      )}
+      ${renderApprovalStageCard(
+        "管理员审批",
+        application.adminStatus,
+        application.adminReviewer,
+        application.adminReviewedAt,
+        application.adminComment
+      )}
+    </div>
+  `;
+}
+
+function renderApprovalStageCard(title, status, reviewer, reviewedAt, comment) {
+  const reviewerText = reviewer || "-";
+  const reviewedAtText = reviewedAt || "-";
+  const commentText = comment || (status === "待审批" ? "待处理" : "-");
+
+  return `
+    <article class="approval-stage-card">
+      <h4>${escapeHtml(title)}</h4>
+      <p class="approval-stage-row">状态：${renderStatusBadge(status)}</p>
+      <p class="approval-stage-row">审批人：${escapeHtml(reviewerText)}</p>
+      <p class="approval-stage-row">审批时间：${escapeHtml(reviewedAtText)}</p>
+      <p class="approval-stage-row">审批意见：${escapeHtml(commentText)}</p>
+    </article>
+  `;
+}
+
+function renderProductCreatePage() {
+  const defaultProvider = isDataProvider() ? state.currentUser.org : "";
+
+  dom.main.innerHTML = `
+    <section class="page">
+      <header class="page-head">
+        <h1 class="page-title">新增数据产品</h1>
+        <p class="page-desc">填写产品基本信息，提交后会立即出现在数据产品目录中。</p>
+      </header>
+      ${renderNotice()}
+
+      <section class="section">
+        <form id="product-create-form" class="form-grid">
+          <label class="field-label">
+            产品名称
+            <input class="field-input" name="name" type="text" placeholder="例如：区域企业经营活力指数" />
+          </label>
+
+          <label class="field-label">
+            产品分类
+            <input class="field-input" name="category" type="text" placeholder="例如：金融数据" />
+          </label>
+
+          <label class="field-label">
+            提供方
+            <input
+              class="field-input"
+              name="provider"
+              type="text"
+              value="${escapeHtml(defaultProvider)}"
+              placeholder="例如：华东数据中心"
+              ${isDataProvider() ? "readonly" : ""}
+            />
+          </label>
+
+          <label class="field-label">
+            交付方式
+            <input class="field-input" name="deliveryMethod" type="text" placeholder="例如：API 实时调用" />
+          </label>
+
+          <label class="field-label">
+            价格
+            <input class="field-input" name="price" type="text" placeholder="例如：0.15 元 / 次" />
+          </label>
+
+          <label class="field-label">
+            产品状态
+            <select class="field-select" name="status">
+              <option value="上线">上线</option>
+              <option value="维护">维护</option>
+              <option value="下线">下线</option>
+            </select>
+          </label>
+
+          <label class="field-label">
+            产品描述
+            <textarea class="field-textarea" name="description" placeholder="描述产品内容和主要应用场景"></textarea>
+          </label>
+
+          <label class="field-label">
+            使用限制
+            <textarea class="field-textarea" name="usageLimit" placeholder="描述合规限制、适用范围和禁止用途"></textarea>
+          </label>
+
+          <label class="field-label">
+            封面图链接（可选）
+            <input class="field-input" name="imageUrl" type="text" placeholder="https://..." />
+          </label>
+
+          <div class="actions">
+            <button class="btn btn-outline" data-action="open-catalog" type="button">返回目录</button>
+            <button class="btn btn-primary" type="submit">提交产品</button>
+          </div>
+        </form>
+      </section>
+    </section>
+  `;
+}
+
+function renderApprovalsPage() {
+  const pendingApplications = getPendingApprovalsForCurrentUser();
+
+  let selectedExists = false;
+  for (let i = 0; i < pendingApplications.length; i += 1) {
+    if (pendingApplications[i].id === state.selectedApprovalId) {
+      selectedExists = true;
+      break;
+    }
+  }
+
+  if (!selectedExists) {
+    state.selectedApprovalId = pendingApplications[0] ? pendingApplications[0].id : "";
+  }
+
+  let selectedApplication = null;
+  for (let i = 0; i < pendingApplications.length; i += 1) {
+    if (pendingApplications[i].id === state.selectedApprovalId) {
+      selectedApplication = pendingApplications[i];
+      break;
+    }
+  }
+
+  const pageTitle = isDataProvider() ? "审批中心（卖方）" : "审批中心（管理员）";
+  const pageDesc = isDataProvider()
+    ? "处理你所属机构产品的申请审批。"
+    : "处理已完成卖方审批、待管理员审批的申请。";
+
+  dom.main.innerHTML = `
+    <section class="page">
+      <header class="page-head page-head-row">
+        <div>
+          <h1 class="page-title">${pageTitle}</h1>
+          <p class="page-desc">${pageDesc}</p>
+        </div>
+        <div class="page-head-actions">
+          <button class="btn btn-outline" data-action="open-applications" type="button">查看申请总览</button>
+        </div>
+      </header>
+      ${renderNotice()}
+
+      <section class="section">
+        <h2 class="section-title">待审批列表</h2>
+        ${
+          pendingApplications.length === 0
+            ? '<p class="empty">当前没有待你审批的申请。</p>'
+            : `<div class="data-table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>申请编号</th>
+                      <th>产品名称</th>
+                      <th>申请方</th>
+                      <th>提交时间</th>
+                      <th>当前环节</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${pendingApplications
+                      .map((application) => {
+                        const product = getProductById(application.productId);
+                        const applicant = getUserDisplayName(application.submittedBy);
+                        const stageLabel = getPendingStageLabel(application);
+                        return `
+                          <tr>
+                            <td>${escapeHtml(application.id)}</td>
+                            <td>${escapeHtml(product ? product.name : application.productId)}</td>
+                            <td>${escapeHtml(applicant)}</td>
+                            <td>${escapeHtml(application.submittedAt)}</td>
+                            <td>${renderStatusBadge(stageLabel)}</td>
+                            <td>
+                              <button
+                                class="btn btn-outline"
+                                data-action="view-approval"
+                                data-id="${escapeHtml(application.id)}"
+                                type="button"
+                              >
+                                审批处理
+                              </button>
+                            </td>
+                          </tr>
+                        `;
+                      })
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>`
+        }
+      </section>
+
+      ${
+        selectedApplication
+          ? renderApprovalDetail(selectedApplication)
+          : '<section class="section"><p class="section-text">请选择一条申请进行审批处理。</p></section>'
+      }
+    </section>
+  `;
+}
+
+function renderApprovalDetail(application) {
+  const product = getProductById(application.productId);
+  const applicantName = getUserDisplayName(application.submittedBy);
+  const stageLabel = getPendingStageLabel(application);
+
+  return `
+    <section class="section">
+      <h2 class="section-title">审批处理</h2>
+      <dl class="detail-grid">
+        <dt>申请编号</dt><dd>${escapeHtml(application.id)}</dd>
+        <dt>产品名称</dt><dd>${escapeHtml(product ? product.name : application.productId)}</dd>
+        <dt>申请方</dt><dd>${escapeHtml(applicantName)}</dd>
+        <dt>申请用途</dt><dd>${escapeHtml(application.purpose)}</dd>
+        <dt>使用期限</dt><dd>${escapeHtml(application.duration)}</dd>
+        <dt>使用范围</dt><dd>${escapeHtml(application.scope)}</dd>
+        <dt>补充说明</dt><dd>${escapeHtml(application.note || "无")}</dd>
+        <dt>当前环节</dt><dd>${renderStatusBadge(stageLabel)}</dd>
+      </dl>
+
+      <div class="hint-box" style="margin-top: 12px;">
+        说明：通过可流转到下一环节（或完成审批）；驳回会结束流程，申请方可根据意见重新提交。
+      </div>
+
+      <form id="approval-form" data-application-id="${escapeHtml(application.id)}" class="approval-form" style="margin-top: 14px;">
+        <label class="field-label">
+          审批意见
+          <textarea class="field-textarea" name="comment" placeholder="建议填写审批理由；驳回时必须填写。"></textarea>
+        </label>
+        <div class="actions">
+          <button class="btn btn-primary" type="submit" name="decision" value="approve">通过</button>
+          <button class="btn btn-danger" type="submit" name="decision" value="reject">驳回</button>
+        </div>
+      </form>
     </section>
   `;
 }
@@ -879,14 +1467,14 @@ function renderConnectorsPage() {
 }
 
 function renderLogsPage() {
-  const actionOptions = uniqueValues(AUDIT_LOGS.map((log) => log.action));
+  const actionOptions = uniqueValues(state.auditLogs.map((log) => log.action));
   const filteredLogs = getFilteredLogs();
 
   dom.main.innerHTML = `
     <section class="page">
       <header class="page-head">
-        <h1 class="page-title">日志审计（预留）</h1>
-        <p class="page-desc">按关键字和动作筛选操作日志、访问日志，支持后续审计扩展。</p>
+        <h1 class="page-title">日志审计</h1>
+        <p class="page-desc">按关键字和动作筛选系统日志，查看新增产品、申请提交、审批动作等记录。</p>
       </header>
       ${renderNotice()}
 
@@ -957,16 +1545,53 @@ function renderNotFoundPage() {
 }
 
 // ==============================
-// 数据与业务辅助函数
+// 权限与业务辅助函数
 // ==============================
+function isDataUser() {
+  return !!state.currentUser && state.currentUser.role === "data_user";
+}
+
+function isDataProvider() {
+  return !!state.currentUser && state.currentUser.role === "data_provider";
+}
+
+function isPlatformOperator() {
+  return !!state.currentUser && state.currentUser.role === "platform_operator";
+}
+
+function canCreateProducts() {
+  return isDataProvider() || isPlatformOperator();
+}
+
+function canAccessApprovals() {
+  return isDataProvider() || isPlatformOperator();
+}
+
 function getProductById(productId) {
-  // 兼容写法：避免使用 Array.find。
-  for (let i = 0; i < PRODUCTS.length; i += 1) {
-    if (PRODUCTS[i].id === productId) {
-      return PRODUCTS[i];
+  for (let i = 0; i < state.products.length; i += 1) {
+    if (state.products[i].id === productId) {
+      return state.products[i];
     }
   }
   return null;
+}
+
+function getApplicationById(applicationId) {
+  for (let i = 0; i < state.applications.length; i += 1) {
+    if (state.applications[i].id === applicationId) {
+      return state.applications[i];
+    }
+  }
+  return null;
+}
+
+function getUserDisplayName(username) {
+  for (let i = 0; i < USERS.length; i += 1) {
+    if (USERS[i].username === username) {
+      return `${USERS[i].displayName}（${USERS[i].username}）`;
+    }
+  }
+  return username;
 }
 
 function getFilteredProducts() {
@@ -975,7 +1600,7 @@ function getFilteredProducts() {
   const provider = state.catalogFilters.provider;
   const status = state.catalogFilters.status;
 
-  return PRODUCTS.filter((product) => {
+  return state.products.filter((product) => {
     const matchesKeyword =
       !keyword ||
       product.name.toLowerCase().indexOf(keyword) !== -1 ||
@@ -992,17 +1617,17 @@ function getVisibleApplications() {
     return [];
   }
 
-  // 按角色控制可见范围：使用方看自己的，提供方看本机构产品申请，运营方看全部。
-  if (state.currentUser.role === "data_user") {
+  // 使用方：只能看自己提交的申请。
+  if (isDataUser()) {
     return state.applications
       .filter((application) => application.submittedBy === state.currentUser.username)
       .sort(compareByTimeDesc);
   }
 
-  if (state.currentUser.role === "data_provider") {
-    // 兼容写法：避免使用 Set。
+  // 提供方：看自己机构产品相关申请。
+  if (isDataProvider()) {
     const ownProductIdMap = {};
-    PRODUCTS.forEach((product) => {
+    state.products.forEach((product) => {
       if (product.provider === state.currentUser.org) {
         ownProductIdMap[product.id] = true;
       }
@@ -1012,14 +1637,71 @@ function getVisibleApplications() {
       .sort(compareByTimeDesc);
   }
 
+  // 管理员：看全部申请。
   return [...state.applications].sort(compareByTimeDesc);
+}
+
+function canReviewAsProvider(application) {
+  if (!isDataProvider()) {
+    return false;
+  }
+  const product = getProductById(application.productId);
+  if (!product) {
+    return false;
+  }
+  return product.provider === state.currentUser.org && application.providerStatus === "待审批";
+}
+
+function canReviewAsAdmin(application) {
+  return isPlatformOperator() && application.adminStatus === "待审批";
+}
+
+function getPendingApprovalsForCurrentUser() {
+  if (!state.currentUser) {
+    return [];
+  }
+
+  if (isDataProvider()) {
+    return state.applications.filter((application) => canReviewAsProvider(application)).sort(compareByTimeDesc);
+  }
+
+  if (isPlatformOperator()) {
+    return state.applications.filter((application) => canReviewAsAdmin(application)).sort(compareByTimeDesc);
+  }
+
+  return [];
+}
+
+function getPendingCountForCurrentUser() {
+  if (!state.currentUser) {
+    return 0;
+  }
+
+  if (canAccessApprovals()) {
+    return getPendingApprovalsForCurrentUser().length;
+  }
+
+  const visibleApplications = getVisibleApplications();
+  return visibleApplications.filter(
+    (application) => application.status === "待卖方审批" || application.status === "待管理员审批"
+  ).length;
+}
+
+function getPendingStageLabel(application) {
+  if (application.providerStatus === "待审批") {
+    return "待卖方审批";
+  }
+  if (application.adminStatus === "待审批") {
+    return "待管理员审批";
+  }
+  return application.status;
 }
 
 function getFilteredLogs() {
   const keyword = state.logFilters.keyword.toLowerCase();
   const action = state.logFilters.action;
 
-  return AUDIT_LOGS.filter((log) => {
+  return state.auditLogs.filter((log) => {
     const matchesAction = !action || log.action === action;
     const matchesKeyword =
       !keyword ||
@@ -1030,6 +1712,21 @@ function getFilteredLogs() {
   });
 }
 
+function buildProductId() {
+  // 读取所有 PRD-xxx 编号，取最大值 + 1。
+  let maxNumber = 0;
+  state.products.forEach((product) => {
+    const match = /^PRD-(\d+)$/i.exec(product.id);
+    if (match) {
+      const current = Number(match[1]);
+      if (current > maxNumber) {
+        maxNumber = current;
+      }
+    }
+  });
+  return `PRD-${padLeft(maxNumber + 1, 3)}`;
+}
+
 function buildApplicationId() {
   const now = new Date();
   const datePart = `${now.getFullYear()}${padLeft(now.getMonth() + 1, 2)}${padLeft(now.getDate(), 2)}`;
@@ -1037,6 +1734,40 @@ function buildApplicationId() {
   const sameDayCount =
     state.applications.filter((application) => application.id.indexOf(prefix) === 0).length + 1;
   return `APP-${datePart}-${padLeft(sameDayCount, 3)}`;
+}
+
+function buildLogId() {
+  const prefix = "LOG-";
+  let maxNumber = 0;
+  state.auditLogs.forEach((log) => {
+    const match = /^LOG-(\d+)$/i.exec(log.id);
+    if (match) {
+      const current = Number(match[1]);
+      if (current > maxNumber) {
+        maxNumber = current;
+      }
+    }
+  });
+  return `${prefix}${padLeft(maxNumber + 1, 3)}`;
+}
+
+function addAuditLog(action, target) {
+  const actor = state.currentUser ? state.currentUser.username : "system";
+  const log = {
+    id: buildLogId(),
+    user: actor,
+    action,
+    target,
+    time: formatDateTime(new Date())
+  };
+  state.auditLogs.unshift(log);
+
+  // 控制日志条数上限，避免本地存储无限增长。
+  if (state.auditLogs.length > 500) {
+    state.auditLogs = state.auditLogs.slice(0, 500);
+  }
+
+  saveLogsToStorage();
 }
 
 function formatDateTime(dateObject) {
@@ -1058,11 +1789,10 @@ function padLeft(value, minLength) {
 }
 
 function compareByTimeDesc(a, b) {
-  return b.submittedAt.localeCompare(a.submittedAt);
+  return String(b.submittedAt || "").localeCompare(String(a.submittedAt || ""));
 }
 
 function uniqueValues(values) {
-  // 兼容写法：避免使用 Set。
   const result = [];
   values.forEach((value) => {
     if (result.indexOf(value) === -1) {
@@ -1085,24 +1815,40 @@ function buildSelectOptions(defaultLabel, options, selectedValue) {
 
 function renderStatusBadge(status) {
   let className = "badge-muted";
-  if (status === "上线" || status === "在线" || status === "审核通过") {
+  if (
+    status === "上线" ||
+    status === "在线" ||
+    status === "审核通过" ||
+    status === "已通过"
+  ) {
     className = "badge-success";
-  } else if (status === "待审核" || status === "维护") {
+  } else if (
+    status === "待审批" ||
+    status === "待卖方审批" ||
+    status === "待管理员审批" ||
+    status === "维护"
+  ) {
     className = "badge-warning";
-  } else if (status === "下线" || status === "离线" || status === "驳回") {
+  } else if (
+    status === "下线" ||
+    status === "离线" ||
+    status === "卖方驳回" ||
+    status === "管理员驳回" ||
+    status === "驳回" ||
+    status === "已驳回"
+  ) {
     className = "badge-danger";
   }
   return `<span class="badge ${className}">${escapeHtml(status)}</span>`;
 }
 
 function escapeHtml(value) {
-  // 防止用户输入的内容被当成 HTML 执行，提升页面安全性。
+  // 防止用户输入被当成 HTML 执行，提升页面安全性。
   return String(value)
-    // 使用 replace + 正则，兼容更多浏览器环境（避免 replaceAll 兼容性问题）。
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
+    .replace(/\"/g, "&quot;")
     .replace(/'/g, "&#39;");
 }
 
@@ -1121,12 +1867,137 @@ function showNotice(message, type) {
   noticeTimer = window.setTimeout(() => {
     state.notice = null;
     renderCurrentRoute();
-  }, 3000);
+  }, 3200);
 }
 
 // ==============================
-// 本地存储辅助函数
+// 本地存储读写与数据规范化
 // ==============================
+function normalizeProduct(item, index) {
+  const fallbackId = `PRD-${padLeft(index + 1, 3)}`;
+  return {
+    id: String(item && item.id ? item.id : fallbackId),
+    name: String((item && item.name) || "未命名产品"),
+    provider: String((item && item.provider) || "未知提供方"),
+    category: String((item && item.category) || "未分类"),
+    deliveryMethod: String((item && item.deliveryMethod) || "未定义"),
+    price: String((item && item.price) || "待定"),
+    status: String((item && item.status) || "上线"),
+    description: String((item && item.description) || "暂无描述"),
+    usageLimit: String((item && item.usageLimit) || "暂无限制说明"),
+    imageUrl:
+      String((item && item.imageUrl) || "") ||
+      "https://images.unsplash.com/photo-1454165804606-c3d57bc86b40?auto=format&fit=crop&w=1200&q=80"
+  };
+}
+
+function normalizeApplication(item) {
+  const normalized = {
+    id: String((item && item.id) || ""),
+    productId: String((item && item.productId) || ""),
+    purpose: String((item && item.purpose) || ""),
+    duration: String((item && item.duration) || ""),
+    scope: String((item && item.scope) || ""),
+    note: String((item && item.note) || ""),
+    submittedBy: String((item && item.submittedBy) || ""),
+    submittedAt: String((item && item.submittedAt) || ""),
+
+    providerStatus: "待审批",
+    providerComment: "",
+    providerReviewer: "",
+    providerReviewedAt: "",
+
+    adminStatus: "未到此环节",
+    adminComment: "",
+    adminReviewer: "",
+    adminReviewedAt: "",
+
+    status: "待卖方审批",
+    reviewComment: "申请已提交，待卖方审批。"
+  };
+
+  // 已是新结构时，优先沿用已有字段。
+  if (item && (item.providerStatus || item.adminStatus)) {
+    normalized.providerStatus = String(item.providerStatus || "待审批");
+    normalized.providerComment = String(item.providerComment || "");
+    normalized.providerReviewer = String(item.providerReviewer || "");
+    normalized.providerReviewedAt = String(item.providerReviewedAt || "");
+
+    normalized.adminStatus = String(item.adminStatus || "未到此环节");
+    normalized.adminComment = String(item.adminComment || "");
+    normalized.adminReviewer = String(item.adminReviewer || "");
+    normalized.adminReviewedAt = String(item.adminReviewedAt || "");
+
+    normalized.status = String(item.status || inferStatusFromStages(normalized));
+    normalized.reviewComment = String(item.reviewComment || inferReviewComment(normalized));
+    return normalized;
+  }
+
+  // 兼容旧结构：把“待审核/驳回/审核通过”映射成新双阶段流程字段。
+  const oldStatus = String((item && item.status) || "待审核");
+  const oldReviewComment = String((item && item.reviewComment) || "审批中");
+
+  if (oldStatus === "审核通过") {
+    normalized.providerStatus = "已通过";
+    normalized.adminStatus = "已通过";
+    normalized.status = "审核通过";
+    normalized.reviewComment = oldReviewComment;
+    return normalized;
+  }
+
+  if (oldStatus === "驳回") {
+    normalized.providerStatus = "已驳回";
+    normalized.status = "卖方驳回";
+    normalized.reviewComment = oldReviewComment;
+    return normalized;
+  }
+
+  // 默认视为旧“待审核”，映射到“待卖方审批”。
+  normalized.providerStatus = "待审批";
+  normalized.adminStatus = "未到此环节";
+  normalized.status = "待卖方审批";
+  normalized.reviewComment = oldReviewComment || "申请已提交，待卖方审批。";
+  return normalized;
+}
+
+function inferStatusFromStages(application) {
+  if (application.providerStatus === "待审批") {
+    return "待卖方审批";
+  }
+  if (application.providerStatus === "已驳回") {
+    return "卖方驳回";
+  }
+  if (application.adminStatus === "待审批") {
+    return "待管理员审批";
+  }
+  if (application.adminStatus === "已驳回") {
+    return "管理员驳回";
+  }
+  if (application.providerStatus === "已通过" && application.adminStatus === "已通过") {
+    return "审核通过";
+  }
+  return "待卖方审批";
+}
+
+function inferReviewComment(application) {
+  if (application.status === "待卖方审批") {
+    return "申请已提交，待卖方审批。";
+  }
+  if (application.status === "待管理员审批") {
+    return "卖方已通过，待管理员审批。";
+  }
+  if (application.status === "卖方驳回") {
+    return `卖方驳回：${application.providerComment || "未填写意见"}`;
+  }
+  if (application.status === "管理员驳回") {
+    return `管理员驳回：${application.adminComment || "未填写意见"}`;
+  }
+  if (application.status === "审核通过") {
+    return `管理员审批通过：${application.adminComment || "同意"}`;
+  }
+  return "审批中";
+}
+
 function loadSessionFromStorage() {
   const rawValue = window.localStorage.getItem(SESSION_KEY);
   if (!rawValue) {
@@ -1154,26 +2025,71 @@ function saveSessionToStorage() {
   window.localStorage.setItem(SESSION_KEY, JSON.stringify(state.currentUser));
 }
 
+function loadProductsFromStorage() {
+  const rawValue = window.localStorage.getItem(PRODUCTS_KEY);
+  if (!rawValue) {
+    state.products = INITIAL_PRODUCTS.map((item, index) => normalizeProduct(item, index));
+    return;
+  }
+
+  try {
+    const parsed = JSON.parse(rawValue);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      state.products = parsed.map((item, index) => normalizeProduct(item, index));
+    } else {
+      state.products = INITIAL_PRODUCTS.map((item, index) => normalizeProduct(item, index));
+    }
+  } catch (error) {
+    state.products = INITIAL_PRODUCTS.map((item, index) => normalizeProduct(item, index));
+  }
+}
+
+function saveProductsToStorage() {
+  window.localStorage.setItem(PRODUCTS_KEY, JSON.stringify(state.products));
+}
+
 function loadApplicationsFromStorage() {
   const rawValue = window.localStorage.getItem(APPLICATIONS_KEY);
   if (!rawValue) {
-    // 使用展开语法复制数组，避免直接改动初始常量
-    state.applications = INITIAL_APPLICATIONS.map((item) => ({ ...item }));
+    state.applications = INITIAL_APPLICATIONS.map((item) => normalizeApplication(item));
     return;
   }
 
   try {
     const parsed = JSON.parse(rawValue);
     if (Array.isArray(parsed)) {
-      state.applications = parsed;
+      state.applications = parsed.map((item) => normalizeApplication(item));
     } else {
-      state.applications = INITIAL_APPLICATIONS.map((item) => ({ ...item }));
+      state.applications = INITIAL_APPLICATIONS.map((item) => normalizeApplication(item));
     }
   } catch (error) {
-    state.applications = INITIAL_APPLICATIONS.map((item) => ({ ...item }));
+    state.applications = INITIAL_APPLICATIONS.map((item) => normalizeApplication(item));
   }
 }
 
 function saveApplicationsToStorage() {
   window.localStorage.setItem(APPLICATIONS_KEY, JSON.stringify(state.applications));
+}
+
+function loadLogsFromStorage() {
+  const rawValue = window.localStorage.getItem(LOGS_KEY);
+  if (!rawValue) {
+    state.auditLogs = INITIAL_LOGS.map((item) => ({ ...item }));
+    return;
+  }
+
+  try {
+    const parsed = JSON.parse(rawValue);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      state.auditLogs = parsed;
+    } else {
+      state.auditLogs = INITIAL_LOGS.map((item) => ({ ...item }));
+    }
+  } catch (error) {
+    state.auditLogs = INITIAL_LOGS.map((item) => ({ ...item }));
+  }
+}
+
+function saveLogsToStorage() {
+  window.localStorage.setItem(LOGS_KEY, JSON.stringify(state.auditLogs));
 }

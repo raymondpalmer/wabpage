@@ -119,7 +119,7 @@ const PRODUCTS = [
   }
 ];
 
-// 初始申请数据：用于“我的申请”页面演示
+// 初始申请数据：用于“申请列表”和“双阶段审批”页面演示
 const INITIAL_APPLICATIONS = [
   {
     id: "APP-20260410-001",
@@ -128,22 +128,44 @@ const INITIAL_APPLICATIONS = [
     duration: "12 个月",
     scope: "风控系统",
     note: "仅内部服务调用",
-    status: "审核通过",
     submittedBy: "zhangsan",
     submittedAt: "2026-04-10 09:20",
-    reviewComment: "用途清晰，已授权试运行。"
+
+    providerStatus: "已通过",
+    providerComment: "用途清晰，允许按月限额调用。",
+    providerReviewer: "李四",
+    providerReviewedAt: "2026-04-10 13:05",
+
+    adminStatus: "已通过",
+    adminComment: "合规边界明确，批准开通。",
+    adminReviewer: "平台管理员",
+    adminReviewedAt: "2026-04-10 15:12",
+
+    status: "审核通过",
+    reviewComment: "管理员审批通过。"
   },
   {
     id: "APP-20260412-001",
-    productId: "PRD-002",
-    purpose: "用于新网点选址决策",
+    productId: "PRD-001",
+    purpose: "用于新客户名单核验",
     duration: "6 个月",
-    scope: "选址分析平台",
-    note: "需要历史三个月数据对比",
-    status: "待审核",
+    scope: "客户准入系统",
+    note: "按日批量处理",
     submittedBy: "zhangsan",
     submittedAt: "2026-04-12 14:36",
-    reviewComment: "审批中"
+
+    providerStatus: "待审批",
+    providerComment: "",
+    providerReviewer: "",
+    providerReviewedAt: "",
+
+    adminStatus: "未到此环节",
+    adminComment: "",
+    adminReviewer: "",
+    adminReviewedAt: "",
+
+    status: "待卖方审批",
+    reviewComment: "申请已提交，待卖方审批。"
   },
   {
     id: "APP-20260413-002",
@@ -152,10 +174,44 @@ const INITIAL_APPLICATIONS = [
     duration: "3 个月",
     scope: "能源管理系统",
     note: "按项目批次使用",
-    status: "驳回",
     submittedBy: "zhangsan",
     submittedAt: "2026-04-13 18:10",
-    reviewComment: "申请范围描述不完整，请补充后重新提交。"
+
+    providerStatus: "已通过",
+    providerComment: "场景合理，同意进入平台审批。",
+    providerReviewer: "模拟卖方审批员",
+    providerReviewedAt: "2026-04-13 20:02",
+
+    adminStatus: "待审批",
+    adminComment: "",
+    adminReviewer: "",
+    adminReviewedAt: "",
+
+    status: "待管理员审批",
+    reviewComment: "卖方已通过，待管理员审批。"
+  },
+  {
+    id: "APP-20260414-001",
+    productId: "PRD-001",
+    purpose: "用于外部渠道营销",
+    duration: "12 个月",
+    scope: "营销自动化平台",
+    note: "希望导出客户画像标签",
+    submittedBy: "zhangsan",
+    submittedAt: "2026-04-14 10:15",
+
+    providerStatus: "已驳回",
+    providerComment: "用途超出授权范围，涉及营销触达，暂不支持。",
+    providerReviewer: "李四",
+    providerReviewedAt: "2026-04-14 11:06",
+
+    adminStatus: "未到此环节",
+    adminComment: "",
+    adminReviewer: "",
+    adminReviewedAt: "",
+
+    status: "卖方驳回",
+    reviewComment: "卖方驳回：用途超出授权范围。"
   }
 ];
 
@@ -187,7 +243,7 @@ const CONNECTORS = [
   }
 ];
 
-// 日志审计演示数据：对应“日志审计（预留）”页面
+// 日志审计演示数据：对应“日志审计”页面
 const AUDIT_LOGS = [
   {
     id: "LOG-001",
@@ -200,21 +256,21 @@ const AUDIT_LOGS = [
     id: "LOG-002",
     user: "zhangsan",
     action: "提交申请",
-    target: "PRD-002 城市交通热力指数",
+    target: "APP-20260412-001 企业工商登记基础数据",
     time: "2026-04-15 09:30"
   },
   {
     id: "LOG-003",
     user: "lisi",
-    action: "查看申请",
-    target: "APP-20260412-001",
+    action: "卖方审批通过",
+    target: "APP-20260410-001",
     time: "2026-04-15 10:06"
   },
   {
     id: "LOG-004",
     user: "admin",
-    action: "更新产品状态",
-    target: "PRD-003 医疗机构执业信息库",
+    action: "管理员审批通过",
+    target: "APP-20260410-001",
     time: "2026-04-15 11:24"
   },
   {

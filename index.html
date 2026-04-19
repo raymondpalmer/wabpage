@@ -24,9 +24,25 @@
         <aside id="sidebar" class="sidebar hidden" aria-label="主导航">
           <button class="nav-btn" data-nav="dashboard" type="button">首页 / 控制台</button>
           <button class="nav-btn" data-nav="catalog" type="button">数据产品目录</button>
-          <button class="nav-btn" data-nav="applications" type="button">我的申请</button>
+          <button
+            class="nav-btn"
+            data-nav="product-create"
+            data-visible-roles="data_provider,platform_operator"
+            type="button"
+          >
+            新增数据产品
+          </button>
+          <button class="nav-btn" data-nav="applications" type="button">申请列表</button>
+          <button
+            class="nav-btn"
+            data-nav="approvals"
+            data-visible-roles="data_provider,platform_operator"
+            type="button"
+          >
+            审批中心
+          </button>
           <button class="nav-btn" data-nav="connectors" type="button">连接器状态（预留）</button>
-          <button class="nav-btn" data-nav="logs" type="button">日志审计（预留）</button>
+          <button class="nav-btn" data-nav="logs" type="button">日志审计</button>
         </aside>
 
         <!-- 主内容区域：不同页面的主体内容渲染在这里 -->
@@ -36,7 +52,7 @@
             <header class="page-head">
               <h1 class="page-title">页面加载中</h1>
               <p class="page-desc">
-                如果一直停在这里，请使用浏览器打开
+                如果一直停在这里，请先在项目根目录执行 <code>python3 scripts/serve.py</code> 或 <code>./start.sh</code>，再使用浏览器打开
                 <a href="http://127.0.0.1:5500/index.html">http://127.0.0.1:5500/index.html</a>
               </p>
             </header>
@@ -51,8 +67,8 @@
       </div>
     </noscript>
 
-    <!-- 先加载数据，再加载业务脚本。这里加载 legacy 版本，兼容更多浏览器 -->
-    <script src="./data.legacy.js?v=20260415-3"></script>
-    <script src="./app.legacy.js?v=20260415-3"></script>
+    <!-- 先加载数据，再加载业务脚本。 -->
+    <script src="./data.legacy.js?v=20260419-1"></script>
+    <script src="./app.legacy.js?v=20260419-1"></script>
   </body>
 </html>
